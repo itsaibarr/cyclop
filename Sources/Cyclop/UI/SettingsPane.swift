@@ -14,6 +14,7 @@ struct SettingsPane: View {
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var saveClipboardImages = NotchViewModel.saveClipboardImagesEnabled
+    @State private var fetchesText = PostStore.fetchesText
     @State private var allDisplays = NotchGeometry.showsOnAllDisplays
     @State private var screenshotUsage: (files: Int, bytes: Int64) = (0, 0)
 
@@ -74,6 +75,11 @@ struct SettingsPane: View {
                         title: localized("Show Posts Tab"),
                         isOn: $showsPosts
                     )
+                    toggleRow(
+                        symbol: "text.bubble",
+                        title: localized("Fetch Post Text"),
+                        isOn: fetchesTextBinding
+                    )
                     actionRow(symbol: "doc.text", title: localized("Show Posts File")) {
                         PostStore.reveal()
                     }
@@ -90,6 +96,7 @@ struct SettingsPane: View {
         .onAppear {
             launchAtLogin = SMAppService.mainApp.status == .enabled
             saveClipboardImages = NotchViewModel.saveClipboardImagesEnabled
+            fetchesText = PostStore.fetchesText
             allDisplays = NotchGeometry.showsOnAllDisplays
             refreshUsage()
         }
@@ -115,6 +122,16 @@ struct SettingsPane: View {
                     NSLog("Cyclop: launch-at-login failed: \(error.localizedDescription)")
                 }
                 launchAtLogin = SMAppService.mainApp.status == .enabled
+            }
+        )
+    }
+
+    private var fetchesTextBinding: Binding<Bool> {
+        Binding(
+            get: { fetchesText },
+            set: { wants in
+                fetchesText = wants
+                PostStore.fetchesText = wants
             }
         )
     }

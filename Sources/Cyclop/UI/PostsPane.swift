@@ -168,11 +168,16 @@ private struct PostRow: View {
                     )
                     .focused($focused)
                     .onSubmit { commit() }
-            } else if !post.note.isEmpty, !hidden {
-                Text(post.note.replacingOccurrences(of: "\n", with: " "))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+            } else if !hidden {
+                // The user's own words outrank the post's: a note was written
+                // on purpose, the text merely arrived.
+                let detail = post.note.isEmpty ? (post.text ?? "") : post.note
+                if !detail.isEmpty {
+                    Text(detail.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 6)
             if editing {

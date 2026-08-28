@@ -113,3 +113,4 @@
 "Show Posts Tab" = "Показывать вкладку «Посты»";
 "Show Posts File" = "Показать файл постов";
 "posts.json is broken — click to open; nothing is overwritten" = "posts.json не читается — нажми, чтобы открыть; поверх ничего не пишется";
+"Fetch Post Text" = "Загружать текст поста";

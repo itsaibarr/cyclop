@@ -87,9 +87,13 @@ final class NotchViewModel: ObservableObject {
             // hover to recreate, and a trail of empty cards is the clutter a
             // scratchpad exists to avoid.
             if oldValue == .notes, tab != .notes { notes.leave() }
-            // Only to recover from a broken file the user has since fixed —
-            // a healthy posts file is never re-read on the way in.
-            if tab == .posts { posts.reload() }
+            // Recovery from a broken file the user has since fixed — a
+            // healthy posts file is never re-read on the way in — and a
+            // second chance for posts saved offline to fetch their text.
+            if tab == .posts {
+                posts.reload()
+                posts.fetchMissingText()
+            }
             // Leaving the posts lands a pending write now, not a debounce
             // later.
             if oldValue == .posts, tab != .posts { posts.flush() }

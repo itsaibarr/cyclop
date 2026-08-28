@@ -9,8 +9,12 @@ struct SavedPost: Identifiable, Equatable {
     let savedAt: Date
     var note: String
     var isRead: Bool
+    /// The post's own words, fetched after the save. Absent until the fetch
+    /// lands, and forever when it never does — the row falls back to the
+    /// handle and survives.
+    var text: String?
 
-    init(link: PostLink, id: UUID = UUID(), savedAt: Date = Date(), note: String = "", isRead: Bool = false) {
+    init(link: PostLink, id: UUID = UUID(), savedAt: Date = Date(), note: String = "", isRead: Bool = false, text: String? = nil) {
         self.id = id
         self.url = link.url
         self.handle = link.handle
@@ -18,6 +22,7 @@ struct SavedPost: Identifiable, Equatable {
         self.savedAt = savedAt
         self.note = note
         self.isRead = isRead
+        self.text = text
     }
 
     /// What the row leads with: the author when the URL named one.
@@ -31,7 +36,7 @@ struct SavedPost: Identifiable, Equatable {
 /// them alongside would be three fields for one fact, free to disagree after
 /// a hand edit. The file keeps the address; the rest is re-read from it.
 extension SavedPost: Codable {
-    private enum CodingKeys: String, CodingKey { case id, url, savedAt, note, isRead }
+    private enum CodingKeys: String, CodingKey { case id, url, savedAt, note, isRead, text }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -40,6 +45,7 @@ extension SavedPost: Codable {
         savedAt = try container.decode(Date.self, forKey: .savedAt)
         note = try container.decode(String.self, forKey: .note)
         isRead = try container.decode(Bool.self, forKey: .isRead)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
         // An address edited into something that is no longer a post link
         // keeps its row rather than breaking the file: no author, and the
         // whole address as its own identity.
@@ -55,6 +61,7 @@ extension SavedPost: Codable {
         try container.encode(savedAt, forKey: .savedAt)
         try container.encode(note, forKey: .note)
         try container.encode(isRead, forKey: .isRead)
+        try container.encodeIfPresent(text, forKey: .text)
     }
 }
 
@@ -97,6 +104,27 @@ final class PostStore: ObservableObject {
 
     private static let enabledKey = "posts.enabled"
 
+    /// Whether saved posts fetch their own text. The one place this feature
+    /// talks to the network, and the reason it has its own switch: the fetch
+    /// sends the post's id to fxtwitter.com — the open FixTweet service —
+    /// which SECURITY.md discloses. Off, a saved post is its link and nothing
+    /// more, exactly as before.
+    static var fetchesText: Bool {
+        get {
+            let defaults = UserDefaults.standard
+            guard defaults.object(forKey: fetchesTextKey) != nil else { return true }
+            return defaults.bool(forKey: fetchesTextKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: fetchesTextKey) }
+    }
+
+    private static let fetchesTextKey = "posts.fetchText"
+
+    /// Ids tried this session — in flight, landed, or failed. A deleted post
+    /// answers 404 every time, and asking again on every capture would turn
+    /// one dead link into a drumbeat of requests.
+    private var fetched: Set<String> = []
+
     init() {
         load()
     }
@@ -107,8 +135,9 @@ final class PostStore: ObservableObject {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return items }
         return items.filter { post in
-            post.title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-                || post.note.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            [post.title, post.note, post.text ?? ""].contains { field in
+                field.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
         }
     }
 
@@ -147,6 +176,71 @@ final class PostStore: ObservableObject {
             if items.count > limit { items.removeLast(items.count - limit) }
         }
         scheduleSave()
+        fetchText(for: link.statusID)
+    }
+
+    // MARK: - Text
+
+    /// Called on the way into the tab: posts that never got their text ask
+    /// again — a save made offline should not stay a bare link forever. The
+    /// newest few only, so a long list does not open with a burst of requests.
+    func fetchMissingText() {
+        for post in items.prefix(10) where post.text == nil {
+            fetchText(for: post.statusID)
+        }
+    }
+
+    /// Asks FixTweet for the post's text and author, then fills the row in.
+    ///
+    /// The save itself never waits for this: the row appears instantly from
+    /// the link alone, and the text arrives when it arrives. A failure is
+    /// silent by design — the row without text is the feature working
+    /// offline, not an error to report.
+    private func fetchText(for statusID: String) {
+        guard Self.fetchesText, !fetched.contains(statusID),
+              // The fallback identity of a hand-edited row is a whole URL,
+              // not an id — nothing to ask the service about.
+              statusID.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let url = URL(string: "https://api.fxtwitter.com/status/\(statusID)") else { return }
+        fetched.insert(statusID)
+        Task { [weak self] in
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let payload = try? JSONDecoder().decode(FxResponse.self, from: data),
+                  let tweet = payload.tweet else { return }
+            self?.apply(tweet, to: statusID)
+        }
+    }
+
+    private struct FxResponse: Decodable {
+        struct Tweet: Decodable {
+            struct Author: Decodable { let screen_name: String? }
+            let text: String?
+            let author: Author?
+        }
+        let tweet: Tweet?
+    }
+
+    private func apply(_ tweet: FxResponse.Tweet, to statusID: String) {
+        guard let index = items.firstIndex(where: { $0.statusID == statusID }) else { return }
+        var changed = false
+        if let text = tweet.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty, items[index].text != text {
+            items[index].text = text
+            changed = true
+        }
+        // The service knows the author of a post saved through an anonymous
+        // `/i/…` link — the same upgrade a re-copy with the handle performs.
+        if items[index].handle == nil, let handle = tweet.author?.screen_name {
+            let known = items[index]
+            items[index] = SavedPost(
+                link: PostLink(handle: handle, statusID: statusID),
+                id: known.id, savedAt: known.savedAt,
+                note: known.note, isRead: known.isRead, text: known.text
+            )
+            changed = true
+        }
+        if changed { scheduleSave() }
     }
 
     // MARK: - Actions
